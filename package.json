@@ -1,0 +1,14 @@
+{
+  "name": "todo-list-backend",
+  "version": "1.0.0",
+  "description": "Todo List REST API backend with SQLite persistent storage and schema validation",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}
