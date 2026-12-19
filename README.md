@@ -1,25 +1,25 @@
 # Todo List Backend
 
-Zero-dependency Node.js REST API for managing todos with **SQLite persistent storage** (`node:sqlite`) and **multi-layer schema validation**:
+Node.js REST API for managing todos with **MongoDB + Mongoose** persistent storage and schema validation:
 
-- `GET /todos` — list todos (supports `?completed=true|false` and `?priority=low|medium|high`)
-- `POST /todos` — create a todo
-- `GET /todos/:id` — get a single todo by ID
-- `PATCH /todos/:id` — partially update a todo by ID
-- `DELETE /todos/:id` — delete a todo by ID
-
-## Features
-
-- **SQLite persistence (`node:sqlite`)**: Stores todos in `data/todos.db` (WAL mode, parameterized prepared statements, indexes, schema versioning via `PRAGMA user_version`).
-- **Database-level constraints**: `STRICT` table definition with `NOT NULL` and `CHECK` constraints enforcing valid titles, descriptions, completion flags, and priorities.
-- **Zero-dependency schema validator (`src/schema.js`)**: JSON-Schema-style validation with `type`, `required`, `additionalProperties: false`, `minProperties`, `trim`, `minLength`, `maxLength`, `enum`, `nullable`, `default`, and `format` (`uuid`, strict ISO 8601 `date-time`) rules. Returns structured `{ error, details: [{ field, message }] }` responses on `400 Bad Request`.
-- **Defense in depth**: Requests are validated at the HTTP layer, again inside `TodoStore`, and finally constrained by SQLite itself.
+- `GET /todos` — list todos via `Todo.find()` (optional `?completed=true|false`)
+- `POST /todos` — create a todo via `Todo.create()`
+- `GET /todos/:id` — get a todo by ID via `Todo.findById()`
+- `PATCH /todos/:id` — update a todo by ID via `Todo.findByIdAndUpdate()`
+- `DELETE /todos/:id` — delete a todo by ID via `Todo.deleteOne()`
 
 ## Requirements
 
-- Node.js >= 22.5.0 (uses built-in `node:sqlite`, which may print an `ExperimentalWarning` on Node 22)
+- Node.js >= 20
+- MongoDB running locally (or a reachable MongoDB URI such as MongoDB Atlas)
 
-## Usage
+## Setup & Usage
+
+Install dependencies:
+
+```bash
+npm install
+```
 
 Start the server:
 
@@ -39,51 +39,42 @@ Run the test suite:
 npm test
 ```
 
+> If MongoDB is running at a non-default URI, set `MONGODB_URI` (for the server) or `TEST_MONGODB_URI` (for the integration tests).
+
 ### Environment Variables
 
-| Variable  | Default         | Description                     |
-| --------- | --------------- | ------------------------------- |
-| `PORT`    | `3000`          | Port to listen on               |
-| `HOST`    | `127.0.0.1`     | Interface to bind to            |
-| `DB_FILE` | `data/todos.db` | Path to the SQLite database file |
+| Variable           | Default                              | Description                  |
+| ------------------ | ------------------------------------ | ---------------------------- |
+| `PORT`             | `3000`                               | Port to listen on            |
+| `HOST`             | `127.0.0.1`                          | Interface to bind to         |
+| `MONGODB_URI`      | `mongodb://127.0.0.1:27017/todo_api` | MongoDB connection string    |
+| `TEST_MONGODB_URI` | `mongodb://127.0.0.1:27017/todo_api_test` | MongoDB URI used by `npm test` |
 
-## Todo Schema
+## Mongoose Todo Schema (`src/models/Todo.js`)
 
-| Field         | Type              | Rules / Default                                   |
-| ------------- | ----------------- | ------------------------------------------------- |
-| `id`          | `string` (UUID)   | Server-generated                                  |
-| `title`       | `string`          | Required on create, trimmed, length 1–200         |
-| `description` | `string`          | Optional, trimmed, max length 1000, default `""`  |
-| `completed`   | `boolean`         | Optional, default `false`                         |
-| `priority`    | `string` (enum)   | `"low" \| "medium" \| "high"`, default `"medium"` |
-| `dueDate`     | `string \| null`  | Optional ISO 8601 date-time or `null`, default `null` |
-| `createdAt`   | `string` (ISO)    | Server-generated                                  |
-| `updatedAt`   | `string` (ISO)    | Server-generated, updated on `PATCH`              |
+| Field       | Type      | Rules / Default                                     |
+| ----------- | --------- | --------------------------------------------------- |
+| `title`     | `String`  | Required, trimmed, non-empty, max length 200        |
+| `completed` | `Boolean` | Defaults to `false`                                 |
+| `createdAt` | `Date`    | Defaults to `Date.now`, immutable                   |
 
-Unknown fields are rejected (`additionalProperties: false`).
+Schema options: `strict: "throw"` (rejects unknown fields with `400 Bad Request`), `versionKey: false`, and a `toJSON` transform returning `{ id, title, completed, createdAt }`.
 
 ## API Reference
 
 ### `GET /todos`
 
-Optional query parameters:
+Optional query parameter: `completed=true|false`.
 
-- `completed`: `true` or `false`
-- `priority`: `low`, `medium`, or `high`
-
-Returns `200 OK` with a JSON array of todos:
+Returns `200 OK`:
 
 ```json
 [
   {
-    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "id": "676419a1c3f4a8e9b2d10001",
     "title": "Buy groceries",
-    "description": "Milk, eggs, bread",
     "completed": false,
-    "priority": "medium",
-    "dueDate": null,
-    "createdAt": "2026-12-19T13:30:00.000Z",
-    "updatedAt": "2026-12-19T13:30:00.000Z"
+    "createdAt": "2026-12-19T13:37:19.108Z"
   }
 ]
 ```
@@ -95,16 +86,14 @@ Request body:
 ```json
 {
   "title": "Buy groceries",
-  "description": "Milk, eggs, bread",
-  "priority": "high",
-  "dueDate": "2026-12-20T18:00:00.000Z"
+  "completed": false
 }
 ```
 
 Responses:
 
 - `201 Created` — created todo JSON and `Location: /todos/:id` header.
-- `400 Bad Request` — invalid JSON or schema validation failure with `details`.
+- `400 Bad Request` — invalid JSON, missing/invalid `title`, non-boolean `completed`, or unknown fields.
 - `413 Payload Too Large` — request body exceeds 1 MiB.
 
 ### `GET /todos/:id`
@@ -112,58 +101,39 @@ Responses:
 Responses:
 
 - `200 OK` — todo JSON.
-- `404 Not Found` — no todo with the given ID.
+- `404 Not Found` — invalid ID or no todo found.
 
 ### `PATCH /todos/:id`
 
-Accepts any subset (at least one field) of `title`, `description`, `completed`, `priority`, and `dueDate` (`null` clears `dueDate`).
+Accepts `title` and/or `completed` (at least one field required; `id`, `_id`, and `createdAt` cannot be modified).
 
 Responses:
 
 - `200 OK` — updated todo JSON.
-- `400 Bad Request` — invalid JSON, empty object, unknown field, or failed schema validation.
-- `404 Not Found` — no todo with the given ID.
+- `400 Bad Request` — invalid JSON, empty object, schema validation error, unknown field, or immutable field.
+- `404 Not Found` — invalid ID or no todo found.
 
 ### `DELETE /todos/:id`
 
 Responses:
 
 - `204 No Content` — todo deleted.
-- `404 Not Found` — no todo with the given ID.
+- `404 Not Found` — invalid ID or no todo found.
 
-### Validation Error Example (`400 Bad Request`)
-
-```json
-{
-  "error": "Validation failed",
-  "details": [
-    {
-      "field": "priority",
-      "message": "Must be one of: low, medium, high"
-    }
-  ]
-}
-```
-
-### Examples (PowerShell)
+### Persistence Test (PowerShell)
 
 ```powershell
-# List todos
-Invoke-RestMethod http://127.0.0.1:3000/todos
+# 1. Start the server
+npm start
 
-# Create a todo
+# 2. Create a todo (in a second terminal)
 $todo = Invoke-RestMethod -Method Post http://127.0.0.1:3000/todos `
   -ContentType "application/json" `
-  -Body '{"title":"Buy groceries","priority":"high"}'
+  -Body '{"title":"Buy groceries"}'
 
-# Update the todo
-Invoke-RestMethod -Method Patch "http://127.0.0.1:3000/todos/$($todo.id)" `
-  -ContentType "application/json" `
-  -Body '{"completed":true}'
+# 3. Stop the server (Ctrl+C), start it again with npm start, then fetch todos
+Invoke-RestMethod http://127.0.0.1:3000/todos
 
-# Filter completed high-priority todos
-Invoke-RestMethod "http://127.0.0.1:3000/todos?completed=true&priority=high"
-
-# Delete the todo
+# 4. Delete the todo
 Invoke-RestMethod -Method Delete "http://127.0.0.1:3000/todos/$($todo.id)"
 ```

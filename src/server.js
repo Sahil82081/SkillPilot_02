@@ -1,29 +1,35 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import mongoose from "mongoose";
 import { createServer } from "./app.js";
-import { TodoStore } from "./store.js";
+import { Todo } from "./models/Todo.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number.parseInt(process.env.PORT ?? "3000", 10);
 const HOST = process.env.HOST ?? "127.0.0.1";
-const DB_FILE =
-  process.env.DB_FILE ?? path.join(__dirname, "..", "data", "todos.db");
+const MONGODB_URI =
+  process.env.MONGODB_URI ?? "mongodb://127.0.0.1:27017/todo_api";
 
-const store = new TodoStore(DB_FILE);
-const server = createServer(store);
+const server = createServer(Todo);
 
-server.listen(PORT, HOST, () => {
-  console.log(`Todo API listening on http://${HOST}:${PORT}`);
-  console.log(`Database file: ${DB_FILE}`);
-});
+async function start() {
+  try {
+    await mongoose.connect(MONGODB_URI);
+    console.log(`Connected to MongoDB: ${MONGODB_URI}`);
 
-function shutdown(signal) {
+    server.listen(PORT, HOST, () => {
+      console.log(`Todo API listening on http://${HOST}:${PORT}`);
+    });
+  } catch (err) {
+    console.error("Failed to connect to MongoDB:", err.message);
+    process.exit(1);
+  }
+}
+
+async function shutdown(signal) {
   console.log(`Received ${signal}, shutting down...`);
-  server.close((err) => {
+  server.close(async (err) => {
     try {
-      store.close();
-    } catch (closeErr) {
-      console.error("Error closing database:", closeErr);
+      await mongoose.disconnect();
+    } catch (disconnectErr) {
+      console.error("Error disconnecting from MongoDB:", disconnectErr);
       process.exitCode = 1;
     }
     if (err) {
@@ -36,3 +42,5 @@ function shutdown(signal) {
 
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+start();
